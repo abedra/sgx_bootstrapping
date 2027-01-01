@@ -1,38 +1,64 @@
 # SGX Bootstrapping Example
 
-This project demonstrates the basics of sealing (encrypting) data inside an SGX enclave.
+This project demonstrates the basics of sealing (encrypting and authenticating) data inside an Intel SGX enclave, storing it on disk, and unsealing it in a separate process.
 
 ## Setup
 
-Before compiling and running this program, you will need at least the [SGX sdk](https://github.com/intel/linux-sgx). If you wish to build in hardware mode, you will also need to install the [SGX driver](https://github.com/intel/linux-sgx-driver). Installation instructions can be found in each of these repositories. For a fully documented end to end setup please refer to this [getting started guide](https://aaronbedra.com/post/sgx_getting_started/).
+Install the [Intel SGX SDK](https://github.com/intel/confidential-computing.sgx/releases) as described in the [getting started guide](https://aaronbedra.com/post/sgx_getting_started/). The example is tested with SDK 2.31 on Ubuntu 26.04 LTS (x86-64).
 
-## Compile
-
-You can build this program by running `make`. If you do not have your SGX sdk installed at `/opt/intel/sgxsdk`, you will need to run the following:
+Source the SDK environment in your shell before building or executing the example.
 
 ```sh
-source /path/to/sgxsdk/environment
+source /opt/intel/sgxsdk/environment
+make
 ```
 
 ## Hardware vs Simulation Mode
 
-By default, this program will compile in `SIM`, or Simulation mode. This ensures the program will work regardless of hardware support. If you wish to execute this program against a real SGX enclave, you will need to set `SGX_MODE=HW` when running `make`, or update the `Makefile` accordingly.
+By default, the example compiles in simulation mode (`SGX_MODE=SIM`). Simulation allows testing the application logic without SGX hardware and provides no hardware-backed security guarantees.
+
+To use a real enclave, you need SGX-capable hardware, the in-kernel Linux SGX driver and the platform software (PSW). Build in hardware mode with:
+
+```sh
+make SGX_MODE=HW
+```
+
+The build automatically recompiles when switching modes. Provision the integer again on the hardware platform. Sealed data depends on the sealing environment and enclave identity. The committed signing key and debug enclave configuration are for demonstration only.
 
 ## Execution
 
-There are two programs created during compilation, `provision`, and `unseal`. Running `unseal` without provisioning will result in an error because there's no sealed data to provide to the enclave. You may run `provision` as much as you want. Running it will overwrite any existing sealed data files. To run `provision`, you will need to push the data you wish to seal to `stdin`. This program assumes you will provide an integer and will fail if one is not provided. You can use the linux shell variable `RANDOM` to provide this value under test. It should go without saying that this should never be used as a source of true randomness in a production setting.
+The build produces two programs, `provision` and `unseal`. Run them from the repository root. Provision reads a signed integer from standard input and overwrites `persistence.seal`. The unseal program reads the sealed data from that file.
 
 ```sh
-echo $RANDOM | ./provision
+printf '12345\n' | ./provision
 persistence.seal does not exist, creating
-persistence.seal saved with value: 28739
+persistence.seal saved with value: 12345
 ```
-
-Once you have provisioned your secret, you can run `unseal` to retrieve it:
 
 ```sh
 ./unseal
-persistence.seal unsealed to: 28739
+persistence.seal unsealed to: 12345
 ```
 
-In a real world scenario, we would never export our secrets. We would instead operate on them inside the enclave and return some computation that required them. This example serves to demonstrate the in and out process only.
+The programs return a nonzero status if input, persistence, or enclave operations fail.
+
+In a production system, operate on secrets inside the enclave and return the result of the operation. This example exposes the integer on both sides of the enclave boundary to demonstrate the mechanics of ECALLs and sealing.
+
+## Validation
+
+The simulation check exercises a successful round trip and failure cases for invalid input, missing or malformed files, modified ciphertext, and failed writes.
+
+```sh
+make check
+```
+
+To run the checks and verify the hardware-mode build without installing the SDK on the host, build the provided Ubuntu-based toolchain image and mount your checkout.
+
+```sh
+docker build -t sgx-example .
+docker run --rm --user "$(id -u):$(id -g)" \
+  --volume "$PWD:/work" --workdir /work sgx-example \
+  bash -ec 'source /opt/intel/sgxsdk/environment; make check; make SGX_MODE=HW'
+```
+
+The GitHub Actions workflow runs these checks for commits and pull requests. Running in hardware mode requires a suitably configured SGX host.

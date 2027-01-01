@@ -33,7 +33,7 @@
 
 SGX_SDK ?= /opt/intel/sgxsdk
 SGX_MODE ?= SIM
-SGX_PRERELEASE=1
+SGX_PRERELEASE ?= 1
 SGX_ARCH ?= x64
 SGX_COMMON_CFLAGS := -m64
 SGX_LIBRARY_PATH := $(SGX_SDK)/lib64
@@ -61,9 +61,9 @@ else
 endif
 
 Unseal_Cpp_Files := app/unseal.cpp
-Unseal_Include_Paths := -Iapp -I$(SGX_SDK)/include -Iinclude -Itest
+Unseal_Include_Paths := -Iapp -I$(SGX_SDK)/include
 Provision_Cpp_Files := app/provision.cpp
-Provision_Include_Paths := -Iapp -I$(SGX_SDK)/include -Iinclude -Itest
+Provision_Include_Paths := -Iapp -I$(SGX_SDK)/include
 
 Unseal_C_Flags := $(SGX_COMMON_CFLAGS) -fPIC -Wno-attributes $(Unseal_Include_Paths)
 Provision_C_Flags := $(SGX_COMMON_CFLAGS) -fPIC -Wno-attributes $(Provision_Include_Paths)
@@ -85,14 +85,6 @@ Unseal_Link_Flags := $(SGX_COMMON_CFLAGS) -L$(SGX_LIBRARY_PATH) -l$(Urts_Library
 Provision_Cpp_Flags := $(Provision_C_Flags) -std=c++17
 Provision_Link_Flags := $(SGX_COMMON_CFLAGS) -L$(SGX_LIBRARY_PATH) -l$(Urts_Library_Name) -lpthread
 
-ifneq ($(SGX_MODE), HW)
-	Unseal_Link_Flags += -lsgx_uae_service_sim
-	Provision_Link_Flags += -lsgx_uae_service_sim
-else
-	Unseal_Link_Flags += -lsgx_uae_service
-	Provision_Link_Flags += -lsgx_uae_service
-endif
-
 Unseal_Cpp_Objects := $(Unseal_Cpp_Files:.cpp=.o)
 Provision_Cpp_Objects := $(Provision_Cpp_Files:.cpp=.o)
 
@@ -111,11 +103,11 @@ endif
 Crypto_Library_Name := sgx_tcrypto
 
 Enclave_Cpp_Files := enclave/enclave.cpp
-Enclave_Include_Paths := -Ienclave -Iinclude -I$(SGX_SDK)/include -I$(SGX_SDK)/include/tlibc -I$(SGX_SDK)/include/stlport
+Enclave_Include_Paths := -Ienclave -I$(SGX_SDK)/include -I$(SGX_SDK)/include/tlibc -I$(SGX_SDK)/include/libcxx
 
-Enclave_C_Flags := $(SGX_COMMON_CFLAGS) -nostdinc -fvisibility=hidden -fpie -fstack-protector $(Enclave_Include_Paths)
-Enclave_Cpp_Flags := $(Enclave_C_Flags) -std=c++03 -nostdinc++
-Enclave_Link_Flags := $(SGX_COMMON_CFLAGS) -Wl,--no-undefined -nostdlib -nodefaultlibs -nostartfiles -L$(SGX_LIBRARY_PATH) \
+Enclave_C_Flags := $(SGX_COMMON_CFLAGS) -nostdinc -ffreestanding -fvisibility=hidden -fpie -fstack-protector-strong $(Enclave_Include_Paths)
+Enclave_Cpp_Flags := $(Enclave_C_Flags) -std=c++11 -nostdinc++
+Enclave_Link_Flags := $(SGX_COMMON_CFLAGS) -Wl,-z,relro,-z,now,-z,noexecstack -Wl,--no-undefined -nostdlib -nodefaultlibs -nostartfiles -L$(SGX_LIBRARY_PATH) \
 	-Wl,--whole-archive -l$(Trts_Library_Name) -Wl,--no-whole-archive \
 	-Wl,--start-group -lsgx_tstdc -lsgx_tcxx -l$(Crypto_Library_Name) -l$(Service_Library_Name) -Wl,--end-group \
 	-Wl,-Bstatic -Wl,-Bsymbolic -Wl,--no-undefined \
@@ -137,7 +129,14 @@ endif
 endif
 
 
-.PHONY: all run
+.PHONY: all run check clean
+.DEFAULT_GOAL := all
+
+# Recompile when the build mode changes.
+Build_Config := .build-$(SGX_MODE)-$(SGX_DEBUG)-$(SGX_PRERELEASE)
+$(Build_Config): Makefile
+	@rm -f .build-* $(Signed_Enclave_Name)
+	@touch $@
 
 ifeq ($(Build_Mode), HW_RELEASE)
 all: $(Unseal_Name) $(Provision_Name) $(Enclave_Name)
@@ -153,22 +152,22 @@ endif
 
 run: all
 ifneq ($(Build_Mode), HW_RELEASE)
-	@$(CURDIR)/$(Unseal_Name)
 	@$(CURDIR)/$(Provision_Name)
+	@$(CURDIR)/$(Unseal_Name)
 	@echo "RUN  =>  $(Unseal_Name) [$(SGX_MODE)|$(SGX_ARCH), OK]"
 endif
 
 ######## App Objects ########
 
-app/enclave_u.c: $(SGX_EDGER8R) enclave/enclave.edl
+app/enclave_u.c app/enclave_u.h &: $(SGX_EDGER8R) enclave/enclave.edl
 	@cd app && $(SGX_EDGER8R) --untrusted ../enclave/enclave.edl --search-path ../enclave --search-path $(SGX_SDK)/include
 	@echo "GEN  =>  $@"
 
-app/enclave_u.o: app/enclave_u.c
+app/enclave_u.o: app/enclave_u.c app/enclave_u.h $(Build_Config)
 	@$(CC) $(Unseal_C_Flags) -c $< -o $@
 	@echo "CC   <=  $<"
 
-app/%.o: app/%.cpp
+app/%.o: app/%.cpp app/enclave_u.h $(wildcard app/*.h) $(Build_Config)
 	@$(CXX) $(Unseal_Cpp_Flags) -c $< -o $@
 	@echo "CXX  <=  $<"
 
@@ -183,15 +182,15 @@ $(Provision_Name): app/enclave_u.o $(Provision_Cpp_Objects)
 
 ######## Enclave Objects ########
 
-enclave/enclave_t.c: $(SGX_EDGER8R) enclave/enclave.edl
+enclave/enclave_t.c enclave/enclave_t.h &: $(SGX_EDGER8R) enclave/enclave.edl
 	@cd enclave && $(SGX_EDGER8R) --trusted ../enclave/enclave.edl --search-path ../enclave --search-path $(SGX_SDK)/include
 	@echo "GEN  =>  $@"
 
-enclave/enclave_t.o: enclave/enclave_t.c
+enclave/enclave_t.o: enclave/enclave_t.c enclave/enclave_t.h $(Build_Config)
 	@$(CC) $(Enclave_C_Flags) -c $< -o $@
 	@echo "CC   <=  $<"
 
-enclave/%.o: enclave/%.cpp
+enclave/%.o: enclave/%.cpp enclave/enclave_t.h $(Build_Config)
 	@$(CXX) $(Enclave_Cpp_Flags) -c $< -o $@
 	@echo "CXX  <=  $<"
 
@@ -199,11 +198,12 @@ $(Enclave_Name): enclave/enclave_t.o $(Enclave_Cpp_Objects)
 	@$(CXX) $^ -o $@ $(Enclave_Link_Flags)
 	@echo "LINK =>  $@"
 
-$(Signed_Enclave_Name): $(Enclave_Name)
+$(Signed_Enclave_Name): $(Enclave_Name) $(Enclave_Config_File) enclave/enclave_private.pem
 	@$(SGX_ENCLAVE_SIGNER) sign -key enclave/enclave_private.pem -enclave $(Enclave_Name) -out $@ -config $(Enclave_Config_File)
 	@echo "SIGN =>  $@"
 
-.PHONY: clean
+check: all
+	@bash tests/check.sh
 
 clean:
-	@rm -f $(Unseal_Name) $(Provision_Name) $(Enclave_Name) $(Signed_Enclave_Name) $(Unseal_Cpp_Objects) $(Provision_Cpp_Objects) app/enclave_u.* $(Enclave_Cpp_Objects) enclave/enclave_t.*
+	@rm -f .build-* $(Unseal_Name) $(Provision_Name) $(Enclave_Name) $(Signed_Enclave_Name) $(Unseal_Cpp_Objects) $(Provision_Cpp_Objects) app/enclave_u.* $(Enclave_Cpp_Objects) enclave/enclave_t.*

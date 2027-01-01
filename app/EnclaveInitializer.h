@@ -1,28 +1,17 @@
 #pragma once
 
-#include "EnclaveToken.h"
+#include "sgx_urts.h"
 
 #include <iostream>
+#include <string>
 
 struct EnclaveInitializer {
-  static int init(sgx_enclave_id_t* eid, EnclaveToken enclave_token, const std::string& enclave_name) {
-    sgx_launch_token_t token = {0};
-    sgx_status_t status = SGX_ERROR_UNEXPECTED;
-    int updated = 0;
-
-    enclave_token.read(&token);
-
-    status = sgx_create_enclave(enclave_name.c_str(), SGX_DEBUG_FLAG, &token, &updated, eid, NULL);
-
+  static sgx_status_t init(sgx_enclave_id_t* eid, const std::string& enclave_name) {
+    sgx_status_t status = sgx_create_enclave(enclave_name.c_str(), SGX_DEBUG_FLAG,
+                                             nullptr, nullptr, eid, nullptr);
     if (status != SGX_SUCCESS) {
-      std::cout << "SGX error code: " << status << std::endl;
-      return status;
+      std::cerr << "SGX error code: " << status << std::endl;
     }
-
-    if (updated == true) {
-      return enclave_token.save(&token);
-    }
-
-    return SGX_SUCCESS;
+    return status;
   }
 };

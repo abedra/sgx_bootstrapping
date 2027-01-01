@@ -4,59 +4,56 @@
 #include "EnclaveInitializer.h"
 #include "EnclaveResult.h"
 #include "Persistence.h"
+
+#include <array>
 #include <iostream>
-#include <fstream>
+#include <sstream>
 
-sgx_enclave_id_t global_eid = 0;
+static int provision(sgx_enclave_id_t eid, const Persistence& persistence, int number) {
+  alignas(sgx_sealed_data_t) std::array<uint8_t, sizeof(sgx_sealed_data_t) + sizeof(number)> sealed_data{};
+  sgx_status_t ecall_status = SGX_ERROR_UNEXPECTED;
+  sgx_status_t status = seal(eid, &ecall_status,
+                             reinterpret_cast<uint8_t*>(&number), sizeof(number),
+                             reinterpret_cast<sgx_sealed_data_t*>(sealed_data.data()),
+                             sealed_data.size());
 
-static int read_random_number() {
-  try {
-    std::string number_string;
-    std::getline(std::cin, number_string);
-    return std::stoi(number_string);
-  } catch (std::invalid_argument e) {
-    return -1;
-  }
-}
-
-static int provision(const Persistence &persistence, int number) {
-  size_t sealed_size = sizeof(sgx_sealed_data_t) + sizeof(number);
-  uint8_t* sealed_data = (uint8_t*)malloc(sealed_size);
-  sgx_status_t ecall_status;
-  sgx_status_t status = seal(global_eid, &ecall_status,
-                             (uint8_t*)&number, sizeof(number),
-                             (sgx_sealed_data_t*)sealed_data, sealed_size);
-
-  int validation_result = EnclaveResult::validate(status, ecall_status);
-  if (validation_result != SGX_SUCCESS) {
-    std::cout << "Failed to seal " << persistence.path() << std::endl;
-    return validation_result;
+  if (EnclaveResult::validate(status, ecall_status) != SGX_SUCCESS) {
+    std::cerr << "Failed to seal " << persistence.path() << std::endl;
+    return 1;
   }
 
-  persistence.save(sealed_data, sealed_size);
+  if (persistence.save(sealed_data.data(), sealed_data.size()) != 0) {
+    std::cerr << "Could not save " << persistence.path() << std::endl;
+    return 1;
+  }
 
   std::cout << persistence.path() << " saved with value: " << number << std::endl;
-
-  return SGX_SUCCESS;
+  return 0;
 }
 
-int main(int argc, char** argv) {
-  Persistence persistence{std::filesystem::path{"persistence.seal"}};
+int main() {
+  std::string line;
+  std::getline(std::cin, line);
+  std::istringstream input(line);
+  int number;
+  char extra;
+  if (!(input >> number) || input >> extra) {
+    std::cerr << "Failed to read integer from stdin" << std::endl;
+    return 1;
+  }
 
+  Persistence persistence{std::filesystem::path{"persistence.seal"}};
   if (!persistence.exists()) {
     std::cout << persistence.path() << " does not exist, creating" << std::endl;
   }
 
-  if (EnclaveInitializer::init(&global_eid, EnclaveToken{"enclave.token"}, "enclave.signed.so") != SGX_SUCCESS) {
-    std::cout << "Failed to initialize enclave." << std::endl;
+  sgx_enclave_id_t eid = 0;
+  if (EnclaveInitializer::init(&eid, "enclave.signed.so") != SGX_SUCCESS) {
+    std::cerr << "Failed to initialize enclave." << std::endl;
     return 1;
   }
 
-  int number = read_random_number();
-  if (number == -1) {
-    std::cout << "Failed to read random number from stdin" << std::endl;
-    return number;
-  } else {
-    return provision(persistence, number);
-  }
+  const int result = provision(eid, persistence, number);
+  sgx_destroy_enclave(eid);
+  return result;
 }

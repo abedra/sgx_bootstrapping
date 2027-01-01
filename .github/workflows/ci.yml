@@ -1,0 +1,22 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build SDK environment
+        run: docker build -t sgx-example .
+      - name: Verify simulation and hardware build
+        run: |
+          docker run --rm --user "$(id -u):$(id -g)" \
+            --volume "$PWD:/work" --workdir /work sgx-example \
+            bash -ec 'source /opt/intel/sgxsdk/environment; make -j2 check; make -j2 SGX_MODE=HW'
